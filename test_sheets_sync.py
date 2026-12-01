@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import app as site
-from backend import BANGKOK, DEFAULT_PAYMENT_ACCOUNT, PORTAL_FEATURE_SCHEMA, PhysicsPlusApp, SCHEMA, SHEET_DATASETS, SHEET_SYNC_SCHEMA, now, uid
+from backend import BANGKOK, PORTAL_FEATURE_SCHEMA, PhysicsPlusApp, SCHEMA, SHEET_DATASETS, SHEET_SYNC_SCHEMA, now, uid
 from remote import RemotePhysicsPlusApp
 import remote
 from sheets_sync import GoogleSheetsClient, SheetSyncError, _monthly_rows, dispatch
@@ -54,9 +54,7 @@ class SheetSyncTests(unittest.TestCase):
         self.assertEqual(first, {"processed": len(SHEET_DATASETS), "synced": len(SHEET_DATASETS), "retrying": 0})
         self.assertEqual(len(recorder.calls[0]["courses"]), 16)
         self.assertEqual(len(recorder.calls[0]["payroll_monthly"]), 3)
-        self.assertEqual(tuple(recorder.calls[0]["payment_account"][0][key]
-                               for key in ("bank_code", "bank_name", "account_name", "account_number")),
-                         DEFAULT_PAYMENT_ACCOUNT)
+        self.assertEqual(recorder.calls[0]["payment_account"], [])
 
         self._student()
         with self.owner.connect() as conn:
@@ -217,7 +215,7 @@ class SheetSyncTests(unittest.TestCase):
         account = self.owner.handle("GET", "/api/payment-account", None,
                                     student_headers, "127.0.0.1")
         self.assertEqual(account.status, 200)
-        self.assertEqual(account.body["payment_account"]["account_number"], "")
+        self.assertIsNone(account.body["payment_account"])
         self.assertEqual(self.owner.handle("PUT", "/api/admin/payment-account", {},
                                            student_headers, "127.0.0.1").status, 403)
 
@@ -229,12 +227,23 @@ class SheetSyncTests(unittest.TestCase):
         admin_headers = {**self.headers,
                          "cookie": login.headers["Set-Cookie"].split(";", 1)[0],
                          "x-csrf-token": login.body["csrf_token"]}
-        changed = self.owner.handle("PUT", "/api/admin/payment-account", {
-            "bank_code": "ttb", "bank_name": "ทีเอ็มบีธนชาต",
-            "account_name": "", "account_number": "",
-        }, admin_headers, "127.0.0.2")
+        details = {
+            "bank_code": "testbank", "bank_name": "Test Bank",
+            "account_name": "Fixture Account", "account_number": "00000000",
+        }
+        changed = self.owner.handle("PUT", "/api/admin/payment-account", details,
+                                    admin_headers, "127.0.0.2")
         self.assertEqual(changed.status, 200, changed.body)
-        self.assertEqual(changed.body["payment_account"]["account_name"], "")
+        self.assertEqual(changed.body["payment_account"]["account_name"], details["account_name"])
+        self.assertEqual(changed.body["payment_account"]["account_number"], details["account_number"])
+        details["account_name"] = "Updated Fixture Account"
+        updated = self.owner.handle("PUT", "/api/admin/payment-account", details,
+                                    admin_headers, "127.0.0.2")
+        self.assertEqual(updated.status, 200, updated.body)
+        self.owner._init_db()
+        saved = self.owner.handle("GET", "/api/payment-account", None, student_headers, "127.0.0.1")
+        self.assertEqual(saved.status, 200)
+        self.assertEqual(saved.body["payment_account"]["account_name"], details["account_name"])
         self.assertEqual(self.owner.handle("GET", "/api/admin/sheet-sync/status", None,
                                            student_headers, "127.0.0.1").status, 403)
 
@@ -440,8 +449,7 @@ class RemoteAdditiveMigrationTests(unittest.TestCase):
                 with owner.connect() as conn:
                     self.assertEqual(conn.execute("SELECT COUNT(*) FROM sheet_sync_state").fetchone()[0],
                                      len(SHEET_DATASETS))
-                    self.assertEqual(conn.execute("SELECT account_number FROM payment_account WHERE id=1")
-                                     .fetchone()[0], "")
+                    self.assertIsNone(conn.execute("SELECT 1 FROM payment_account WHERE id=1").fetchone())
 
     def test_existing_remote_database_gets_portal_tables_on_first_connection(self):
         with tempfile.TemporaryDirectory() as folder:
