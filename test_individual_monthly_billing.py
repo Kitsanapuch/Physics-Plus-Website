@@ -185,7 +185,7 @@ class IndividualMonthlyBillingTests(unittest.TestCase):
         with self.site.connect() as conn:
             conn.execute(
                 "UPDATE time_entries SET status='approved',payable_minutes=60,student_count=0,"
-                "amount_satang=30000,pricing_type='manual_amount' "
+                "amount_satang=73750,pricing_type='manual_amount' "
                 "WHERE session_id IN (SELECT id FROM class_sessions WHERE starts_at=?)",
                 (int(self.previous_month.replace(day=11, hour=13).timestamp()),),
             )
@@ -305,7 +305,7 @@ class IndividualMonthlyBillingTests(unittest.TestCase):
         with self.site.connect() as conn:
             conn.execute(
                 "UPDATE time_entries SET status='approved',payable_minutes=60,student_count=1,"
-                "amount_satang=30000,pricing_type='manual_amount' WHERE id=?",
+                "amount_satang=73750,pricing_type='manual_amount' WHERE id=?",
                 (entry_id,),
             )
         preview = self._request("admin", "GET",
@@ -344,7 +344,7 @@ class IndividualMonthlyBillingTests(unittest.TestCase):
         with self.site.connect() as conn:
             conn.execute(
                 "UPDATE time_entries SET status='approved',payable_minutes=60,student_count=1,"
-                "amount_satang=30000,pricing_type='manual_amount' WHERE id=?",
+                "amount_satang=73750,pricing_type='manual_amount' WHERE id=?",
                 (entry_id,),
             )
         closed = self._request("admin", "POST", "/api/admin/individual-billing",
@@ -402,7 +402,7 @@ class IndividualMonthlyBillingTests(unittest.TestCase):
         with self.site.connect() as conn:
             conn.execute(
                 "UPDATE time_entries SET status='approved',payable_minutes=45,student_count=1,"
-                "amount_satang=30000,pricing_type='manual_amount' WHERE id=?",
+                "amount_satang=73750,pricing_type='manual_amount' WHERE id=?",
                 (entry_id,),
             )
         with patch.object(self.site, "enqueue_notice", side_effect=RuntimeError("synthetic outbox failure")):
