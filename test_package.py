@@ -23,6 +23,11 @@ TEST_SLIP = base64.b64encode(base64.b64decode(
 )).decode("ascii")
 
 
+TEST_BOOTSTRAP_RATES = {
+    "PH_BOOTSTRAP_TEACHER_RATES": '{"middle":[51000,59000,71000,83000],"high":[57000,69000,81000,93000]}'
+}
+
+
 class DeploymentPackageTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
@@ -45,6 +50,7 @@ class DeploymentPackageTests(unittest.TestCase):
         self.addCleanup(backend_patch.stop)
         self.base_url = "https://school.example"
 
+    @patch.dict("os.environ", TEST_BOOTSTRAP_RATES)
     def test_schema_seed_and_single_administrator(self) -> None:
         self.owner.initialize_remote()
         status = self.owner.check_remote()

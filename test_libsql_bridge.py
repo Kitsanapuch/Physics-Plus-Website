@@ -18,6 +18,11 @@ import remote
 from sheets_sync import dispatch
 
 
+TEST_BOOTSTRAP_RATES = {
+    "PH_BOOTSTRAP_TEACHER_RATES": '{"middle":[51000,59000,71000,83000],"high":[57000,69000,81000,93000]}'
+}
+
+
 class MarketplaceLibsqlTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
@@ -39,7 +44,9 @@ class MarketplaceLibsqlTests(unittest.TestCase):
         )
         self.owner.initialize_remote()
 
+    @patch.dict("os.environ", TEST_BOOTSTRAP_RATES)
     def test_schema_rows_transactions_and_driver_routing(self) -> None:
+        self.owner.initialize_remote()
         self.assertEqual(self.driver_calls[0], (
             "libsql://test.example", "synthetic-test-token", None, 30.0
         ))
@@ -160,7 +167,9 @@ class MarketplaceLibsqlTests(unittest.TestCase):
                 "SELECT 1 FROM sessions WHERE token_hash='expired-native-token'"
             ).fetchone())
 
+    @patch.dict("os.environ", TEST_BOOTSTRAP_RATES)
     def test_readiness_requires_active_admin_and_exact_rate_grid(self) -> None:
+        self.owner.initialize_remote()
         self.owner.bootstrap_admin(None, "Admin", "SafeTestPassword123!", "physicsplus")
         self.assertEqual(self.owner.check_remote()["active_admin_count"], 1)
         with self.owner.connect() as conn:

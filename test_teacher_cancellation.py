@@ -16,6 +16,7 @@ from mailer import MailResult
 
 
 PASSWORD = "SyntheticTestPassword123!"
+SYNTHETIC_WAGE_SATANG = 73_750
 REASON = "ติดธุระส่วนตัว ต้องยกคลาสครั้งนี้"
 
 
@@ -232,7 +233,7 @@ class TeacherCancellationTests(unittest.TestCase):
                 "break_minutes,status,payable_minutes,amount_satang,submitted_at) "
                 "VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (entry_id, paid_class, self.teacher_id, now() - 7200, now() - 3600,
-                 0, "paid", 60, 25_000, now() - 3500),
+                 0, "paid", 60, SYNTHETIC_WAGE_SATANG, now() - 3500),
             )
         paid = self._cancel(class_id=paid_class)
         self.assertEqual(paid.status, 409, paid.body)
@@ -243,7 +244,7 @@ class TeacherCancellationTests(unittest.TestCase):
             entry = conn.execute(
                 "SELECT status,amount_satang FROM time_entries WHERE id=?", (entry_id,)
             ).fetchone()
-            self.assertEqual(tuple(entry), ("paid", 25_000))
+            self.assertEqual(tuple(entry), ("paid", SYNTHETIC_WAGE_SATANG))
             self.assertEqual(conn.execute(
                 "SELECT COUNT(*) FROM notification_outbox WHERE event_type='class_cancelled'"
             ).fetchone()[0], 0)
@@ -260,7 +261,7 @@ class TeacherCancellationTests(unittest.TestCase):
                 "break_minutes,status,payable_minutes,amount_satang,submitted_at) "
                 "VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (uid(), other_class, self.teacher_id, now() - 7200, now() - 3600,
-                 0, "approved", 60, 30_000, now() - 3500),
+                 0, "approved", 60, SYNTHETIC_WAGE_SATANG, now() - 3500),
             )
             conn.execute(
                 "INSERT INTO enrollments(id,course_id,student_id,created_at) VALUES(?,?,?,?)",
@@ -277,11 +278,11 @@ class TeacherCancellationTests(unittest.TestCase):
         self.assertEqual(payment.status, 201, payment.body)
         before = self._request("teacher", "GET", "/api/teacher/payroll")
         self.assertEqual(before.status, 200)
-        self.assertEqual(before.body["total_wages_due_satang"], 30_000)
+        self.assertEqual(before.body["total_wages_due_satang"], SYNTHETIC_WAGE_SATANG)
         self.assertEqual(self._cancel().status, 200)
         after = self._request("teacher", "GET", "/api/teacher/payroll")
         self.assertEqual(after.status, 200)
-        self.assertEqual(after.body["total_wages_due_satang"], 30_000)
+        self.assertEqual(after.body["total_wages_due_satang"], SYNTHETIC_WAGE_SATANG)
         with self.owner.connect() as conn:
             self.assertEqual(conn.execute(
                 "SELECT COUNT(*) FROM time_entries WHERE session_id=?", (self.class_id,)

@@ -25,9 +25,9 @@ from backend import (
     TEACHER_ROSTER_MIGRATION,
     PhysicsPlusApp,
     PORTAL_FEATURE_SCHEMA,
-    RATE_GRID,
+    RATE_GRID_TIERS,
     RATE_GRID_EFFECTIVE_FROM,
-    RATE_GRID_MIGRATION,
+    configured_owner_rates,
     Response,
     SCHEMA,
     SLIP_VERIFICATION_SCHEMA,
@@ -454,34 +454,7 @@ class RemotePhysicsPlusApp(PhysicsPlusApp):
             migrate_receipts(conn)
             seed_payment_account_and_sheet_queue(conn)
             conn.execute("BEGIN IMMEDIATE")
-            if not conn.execute(
-                "SELECT 1 FROM app_migrations WHERE key=?", (RATE_GRID_MIGRATION,)
-            ).fetchone():
-                conn.execute(
-                    "DELETE FROM rate_rules WHERE state='pending_confirmation' "
-                    "AND teacher_id IS NULL AND source_note LIKE 'Inferred hourly rate%'"
-                )
-                conn.executemany(
-                    "INSERT INTO rate_rules(id,teacher_label,subject,level,min_students,max_students,"
-                    "rate_satang_per_hour,effective_from,state,source_note,confirmed_at) "
-                    "VALUES(?,'อัตรากลาง','all',?,?,?,?,?,'confirmed',?,?)",
-                    [
-                        (uid(), level, low, high, amount, RATE_GRID_EFFECTIVE_FROM, note, now())
-                        for level, low, high, amount, note in RATE_GRID
-                    ],
-                )
-                conn.execute(
-                    "INSERT INTO app_migrations(key,applied_at) VALUES(?,?)",
-                    (RATE_GRID_MIGRATION, now()),
-                )
-                self.audit(
-                    conn,
-                    None,
-                    "rate_schedule",
-                    RATE_GRID_MIGRATION,
-                    "activate_owner_grid",
-                    {"effective_from": RATE_GRID_EFFECTIVE_FROM, "tiers": len(RATE_GRID)},
-                )
+            self._initialize_owner_rate_grid(conn)
             # Earlier migrations can change exported rows without going through
             # audit(). Refresh a previously clean mirror once after those
             # migrations, while leaving an unsynced initial backfill alone.
@@ -521,9 +494,20 @@ class RemotePhysicsPlusApp(PhysicsPlusApp):
                 "FROM rate_rules WHERE teacher_id IS NULL AND state='confirmed' AND effective_from=?",
                 (RATE_GRID_EFFECTIVE_FROM,),
             ).fetchall()
-            expected_rates = Counter((level, low, high, amount, "all", None)
-                                     for level, low, high, amount, _ in RATE_GRID)
-            actual_rates = Counter(tuple(row) for row in rate_rows)
+            rates = configured_owner_rates()
+            if rates:
+                grid_matches = Counter(map(tuple, rate_rows)) == Counter(
+                    (level, low, high, amount, "all", None) for level, low, high, amount in rates
+                )
+            else:
+                # An established deployment may no longer have its bootstrap variables.
+                grid_matches = all(1 <= row[3] <= 10_000_000 for row in rate_rows) and Counter(
+                    (level, low, high, subject, end)
+                    for level, low, high, _, subject, end in rate_rows
+                ) == Counter(
+                    (level, low, high, "all", None)
+                    for level in ("middle", "high") for low, high in RATE_GRID_TIERS
+                )
             throttle_table = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='login_throttle'"
             ).fetchone()
@@ -574,7 +558,7 @@ class RemotePhysicsPlusApp(PhysicsPlusApp):
                 "admin_count": admin_count,
                 "active_admin_count": active_admin_count,
                 "confirmed_default_rate_count": len(rate_rows),
-                "default_rate_grid_matches": actual_rates == expected_rates,
+                "default_rate_grid_matches": grid_matches,
                 "catalog_offering_count": len(COURSE_CATALOG),
                 "invalid_active_course_count": invalid_active,
                 "missing_public_code_count": missing_codes,
