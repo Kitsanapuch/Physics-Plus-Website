@@ -59,7 +59,6 @@ BRAND_CODES_MIGRATION = "physics_plus_codes_2026_10_21"
 STUDENT_CODE_MIGRATION = "student_codes_yy_nnn_2026_10_24"
 COURSE_SEED_MIGRATION = "physics_plus_initial_courses_2026_10_21"
 INDIVIDUAL_COURSE_SEED_MIGRATION = "physics_plus_individual_courses_2026_10_26"
-INITIAL_TEACHERS = ("ครูตัวอย่าง 1", "ครูตัวอย่าง 2", "ครูตัวอย่าง 3")
 INITIAL_COURSE_CAPACITY = 13
 INDIVIDUAL_TUITION_SATANG_PER_HOUR = 30_000
 ROOM_NAMES = ("ห้องใหญ่", "ห้องเล็กด้านหน้า", "ห้องเล็กด้านหลัง", "ห้องเล็กหลังห้องใหญ่")
@@ -1020,10 +1019,15 @@ def migrate_receipts(conn: sqlite3.Connection) -> None:
 
 
 def seed_initial_teachers(conn: sqlite3.Connection) -> None:
-    """Add the owner's first three staff records once, without inventing login emails."""
+    """Initialize an optional roster of disabled staff accounts once."""
     conn.execute("BEGIN IMMEDIATE")
     if not conn.execute("SELECT 1 FROM app_migrations WHERE key=?", (TEACHER_ROSTER_MIGRATION,)).fetchone():
-        for name in INITIAL_TEACHERS:
+        names = json.loads(os.environ.get("PH_BOOTSTRAP_TEACHER_NAMES") or "[]")
+        if not isinstance(names, list) or any(
+            not isinstance(name, str) or not name.strip() or len(name.strip()) > 120 for name in names
+        ):
+            raise ValueError("PH_BOOTSTRAP_TEACHER_NAMES must be a JSON list of staff names")
+        for name in dict.fromkeys(name.strip() for name in names):
             exists = conn.execute("SELECT 1 FROM users WHERE role='teacher' AND name=? LIMIT 1", (name,)).fetchone()
             if exists:
                 continue
@@ -1054,16 +1058,25 @@ def migrate_brand_codes(conn: sqlite3.Connection) -> None:
 
 RATE_GRID_EFFECTIVE_FROM = "2026-10-19"
 RATE_GRID_MIGRATION = "owner_rate_grid_2026_10_19"
-RATE_GRID = [
-    ("middle", 1, 3, 10001, "Synthetic schedule for historical snapshot"),
-    ("middle", 4, 6, 10002, "Synthetic schedule for historical snapshot"),
-    ("middle", 7, 9, 10003, "Synthetic schedule for historical snapshot"),
-    ("middle", 10, 13, 10004, "Synthetic schedule for historical snapshot"),
-    ("high", 1, 3, 10005, "Synthetic schedule for historical snapshot"),
-    ("high", 4, 6, 10006, "Synthetic schedule for historical snapshot"),
-    ("high", 7, 9, 10007, "Synthetic schedule for historical snapshot"),
-    ("high", 10, 13, 10008, "Synthetic schedule for historical snapshot"),
-]
+RATE_GRID_TIERS = ((1, 3), (4, 6), (7, 9), (10, 13))
+
+
+def configured_owner_rates() -> list[tuple[str, int, int, int]]:
+    raw = os.environ.get("PH_BOOTSTRAP_TEACHER_RATES", "").strip()
+    if not raw:
+        return []
+    rates = json.loads(raw)
+    if not isinstance(rates, dict) or set(rates) != {"middle", "high"}:
+        raise ValueError("PH_BOOTSTRAP_TEACHER_RATES must specify middle and high rates")
+
+    result = []
+    for level, amounts in rates.items():
+        if not isinstance(amounts, list) or len(amounts) != len(RATE_GRID_TIERS) or any(
+            type(amount) is not int or not 1 <= amount <= 10_000_000 for amount in amounts
+        ):
+            raise ValueError("PH_BOOTSTRAP_TEACHER_RATES needs four positive integer satang amounts per level")
+        result.extend((level, low, high, amount) for (low, high), amount in zip(RATE_GRID_TIERS, amounts))
+    return result
 
 
 class RateLimiter:
@@ -1141,17 +1154,30 @@ class PhysicsPlusApp:
             migrate_receipts(conn)
             seed_payment_account_and_sheet_queue(conn)
             conn.execute("BEGIN IMMEDIATE")
-            if not conn.execute("SELECT 1 FROM app_migrations WHERE key=?", (RATE_GRID_MIGRATION,)).fetchone():
-                # The old, unconfirmed four-row sample is superseded by the owner's
-                # complete schedule. Confirmed teacher-specific history is retained.
-                conn.execute("DELETE FROM rate_rules WHERE state='pending_confirmation' AND teacher_id IS NULL AND source_note LIKE 'Inferred hourly rate%'")
-                conn.executemany(
-                    "INSERT INTO rate_rules(id,teacher_label,subject,level,min_students,max_students,rate_satang_per_hour,effective_from,state,source_note,confirmed_at) VALUES(?,'อัตรากลาง','all',?,?,?,?,?,'confirmed',?,?)",
-                    [(uid(), level, low, high, amount, RATE_GRID_EFFECTIVE_FROM, note, now()) for level, low, high, amount, note in RATE_GRID],
-                )
-                conn.execute("INSERT INTO app_migrations(key,applied_at) VALUES(?,?)", (RATE_GRID_MIGRATION, now()))
-                self.audit(conn, None, "rate_schedule", RATE_GRID_MIGRATION, "activate_owner_grid", {"effective_from": RATE_GRID_EFFECTIVE_FROM, "tiers": len(RATE_GRID)})
+            self._initialize_owner_rate_grid(conn)
             conn.commit()
+
+    def _initialize_owner_rate_grid(self, conn: sqlite3.Connection) -> None:
+        if conn.execute("SELECT 1 FROM app_migrations WHERE key=?", (RATE_GRID_MIGRATION,)).fetchone():
+            return
+        rates = configured_owner_rates()
+        if not rates:
+            return
+
+        conn.execute(
+            "DELETE FROM rate_rules WHERE state='pending_confirmation' "
+            "AND teacher_id IS NULL AND source_note LIKE 'Inferred hourly rate%'"
+        )
+        conn.executemany(
+            "INSERT INTO rate_rules(id,teacher_label,subject,level,min_students,max_students,"
+            "rate_satang_per_hour,effective_from,state,source_note,confirmed_at) "
+            "VALUES(?,'อัตรากลาง','all',?,?,?,?,?,'confirmed',?,?)",
+            [(uid(), level, low, high, amount, RATE_GRID_EFFECTIVE_FROM, "Owner bootstrap configuration", now())
+             for level, low, high, amount in rates],
+        )
+        conn.execute("INSERT INTO app_migrations(key,applied_at) VALUES(?,?)", (RATE_GRID_MIGRATION, now()))
+        self.audit(conn, None, "rate_schedule", RATE_GRID_MIGRATION, "activate_owner_grid",
+                   {"effective_from": RATE_GRID_EFFECTIVE_FROM, "tiers": len(rates)})
 
     def audit(self, conn: sqlite3.Connection, actor_id: str | None, entity: str, entity_id: str, action: str, details: dict | None = None) -> str:
         event_id = uid()

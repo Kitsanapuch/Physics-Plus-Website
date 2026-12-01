@@ -1,9 +1,11 @@
 """Business and security checks for editable courses and teacher roster accounts."""
 
+import json
 from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from backend import (PhysicsPlusApp, BRAND_CODES_MIGRATION, COURSE_CATALOG, SCHEMA,
                      migrate_academic_schema, migrate_brand_codes,
@@ -11,11 +13,15 @@ from backend import (PhysicsPlusApp, BRAND_CODES_MIGRATION, COURSE_CATALOG, SCHE
                      seed_individual_courses)
 
 
+TEST_TEACHER_NAMES = ("Roster Fixture A", "Roster Fixture B", "Roster Fixture C")
+
+
 class StaffCourseTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.owner = PhysicsPlusApp(Path(directory.name) / "school.sqlite3", "https://school.example")
+        with patch.dict("os.environ", {"PH_BOOTSTRAP_TEACHER_NAMES": json.dumps(TEST_TEACHER_NAMES)}):
+            self.owner = PhysicsPlusApp(Path(directory.name) / "school.sqlite3", "https://school.example")
         self.owner.bootstrap_admin(None, "Administrator", "PreviousPassword123!", "oldadmin")
         self.base = {"host": "school.example", "origin": "https://school.example"}
         login = self.owner.handle("POST", "/api/auth/login",
@@ -158,7 +164,7 @@ class StaffCourseTests(unittest.TestCase):
     def test_pending_roster_is_assignable_but_cannot_log_in_until_activation(self):
         users = self.request("GET", "/api/admin/users").body["users"]
         seeded = [row for row in users if row["role"] == "teacher"]
-        self.assertEqual({row["name"] for row in seeded}, {"ครูตัวอย่าง 1", "ครูตัวอย่าง 2", "ครูตัวอย่าง 3"})
+        self.assertEqual({row["name"] for row in seeded}, set(TEST_TEACHER_NAMES))
         self.assertTrue(all(row["email"] is None and row["roster_pending"] for row in seeded))
         self.owner._init_db()
         self.assertEqual(len([row for row in self.request("GET", "/api/admin/users").body["users"] if row["role"] == "teacher"]), 3)

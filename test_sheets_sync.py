@@ -16,6 +16,9 @@ import remote
 from sheets_sync import GoogleSheetsClient, SheetSyncError, _monthly_rows, dispatch
 
 
+SYNTHETIC_WAGE_SATANG = 73_750
+
+
 class RecordingSheets:
     def __init__(self, error: str | None = None):
         self.error = error
@@ -31,7 +34,8 @@ class SheetSyncTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.owner = PhysicsPlusApp(Path(temp.name) / "school.sqlite3", "https://school.example")
+        with patch.dict("os.environ", {"PH_BOOTSTRAP_TEACHER_NAMES": '["Sheet Fixture Teacher"]'}):
+            self.owner = PhysicsPlusApp(Path(temp.name) / "school.sqlite3", "https://school.example")
         self.headers = {"host": "school.example", "origin": "https://school.example"}
 
     def _student(self):
@@ -245,9 +249,9 @@ class SheetSyncTests(unittest.TestCase):
                          (class_id, course, "A", teacher, start, start + 3600, now()))
             conn.execute("INSERT INTO time_entries(id,session_id,teacher_id,actual_start,actual_end,"
                          "status,payable_minutes,amount_satang,submitted_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                         (uid(), class_id, teacher, start, start + 3600, "approved", 60, 25_000, now()))
+                         (uid(), class_id, teacher, start, start + 3600, "approved", 60, SYNTHETIC_WAGE_SATANG, now()))
             rows = _monthly_rows(conn)
-        item = next(row for row in rows if row["teacher_name"] and row["total_wages_due_satang"] == 25_000)
+        item = next(row for row in rows if row["teacher_name"] and row["total_wages_due_satang"] == SYNTHETIC_WAGE_SATANG)
         self.assertEqual(item["approved_count"], 1)
         self.assertEqual(item["approved_minutes"], 60)
         self.assertTrue(item["is_current_month"])
@@ -269,14 +273,14 @@ class SheetSyncTests(unittest.TestCase):
             conn.execute(
                 "INSERT INTO time_entries(id,session_id,teacher_id,actual_start,actual_end,"
                 "status,payable_minutes,amount_satang,submitted_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                (uid(), class_id, teacher, start, start + 3600, "approved", 60, 25_000, now()),
+                (uid(), class_id, teacher, start, start + 3600, "approved", 60, SYNTHETIC_WAGE_SATANG, now()),
             )
             rows = [row for row in _monthly_rows(conn) if row["teacher_code"] == teacher_code]
         self.assertEqual(len(rows), 2)
         current_row = next(row for row in rows if row["is_current_month"])
         past_row = next(row for row in rows if not row["is_current_month"])
         self.assertEqual(current_row["total_wages_due_satang"], 0)
-        self.assertEqual(past_row["total_wages_due_satang"], 25_000)
+        self.assertEqual(past_row["total_wages_due_satang"], SYNTHETIC_WAGE_SATANG)
         self.assertEqual(past_row["period"], previous_month.strftime("%Y-%m"))
 
     def test_flask_save_and_admin_retry_attempt_delivery_after_commit(self):
