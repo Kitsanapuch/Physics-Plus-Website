@@ -62,7 +62,6 @@ INDIVIDUAL_COURSE_SEED_MIGRATION = "physics_plus_individual_courses_2026_10_26"
 INITIAL_COURSE_CAPACITY = 13
 INDIVIDUAL_TUITION_SATANG_PER_HOUR = 30_000
 ROOM_NAMES = ("ห้องใหญ่", "ห้องเล็กด้านหน้า", "ห้องเล็กด้านหลัง", "ห้องเล็กหลังห้องใหญ่")
-DEFAULT_PAYMENT_ACCOUNT = ("ttb", "ทีเอ็มบีธนชาต", "", "")
 EMAIL_CONFIG_FAILURE_CODES = (
     "not_configured", "invalid_configuration", "invalid_gmail_sender",
     "invalid_app_password_format", "gmail_auth_rejected", "smtp_tls_failure",
@@ -682,15 +681,9 @@ def migrate_outbox_schema(conn: sqlite3.Connection) -> None:
         conn.execute("UPDATE notification_outbox SET first_attempt_at=created_at WHERE attempts>0")
 
 
-def seed_payment_account_and_sheet_queue(conn: sqlite3.Connection) -> None:
-    """Keep owner-provided bank details and initially backfill all report tabs."""
+def seed_sheet_queue(conn: sqlite3.Connection) -> None:
+    """Queue an initial backfill for all report tabs."""
     conn.execute("BEGIN IMMEDIATE")
-    conn.execute(
-        "INSERT OR IGNORE INTO payment_account"
-        "(id,bank_code,bank_name,account_name,account_number,updated_at) "
-        "VALUES(1,?,?,?,?,?)",
-        (*DEFAULT_PAYMENT_ACCOUNT, now()),
-    )
     current = now()
     conn.executemany(
         "INSERT OR IGNORE INTO sheet_sync_state(dataset,revision,updated_at) VALUES(?,1,?)",
@@ -1152,7 +1145,7 @@ class PhysicsPlusApp:
             seed_initial_courses(conn)
             seed_individual_courses(conn)
             migrate_receipts(conn)
-            seed_payment_account_and_sheet_queue(conn)
+            seed_sheet_queue(conn)
             conn.execute("BEGIN IMMEDIATE")
             self._initialize_owner_rate_grid(conn)
             conn.commit()
@@ -3190,14 +3183,12 @@ class PhysicsPlusApp:
         return Response(200, {"queued": changed})
 
     @staticmethod
-    def _payment_account(conn: sqlite3.Connection) -> dict:
+    def _payment_account(conn: sqlite3.Connection) -> dict | None:
         row = conn.execute(
             "SELECT bank_code,bank_name,account_name,account_number,updated_at "
             "FROM payment_account WHERE id=1"
         ).fetchone()
-        if row is None:
-            fail(503, "payment_account_unavailable", "Payment details are unavailable")
-        return dict(row)
+        return dict(row) if row is not None else None
 
     def _update_payment_account(self, conn: sqlite3.Connection, actor: sqlite3.Row, data: dict) -> Response:
         expected = {"bank_code", "bank_name", "account_name", "account_number"}
@@ -3212,8 +3203,12 @@ class PhysicsPlusApp:
         if any(ord(char) < 32 or ord(char) == 127 for char in name + holder):
             fail(400, "invalid_payment_account", "Control characters are not allowed")
         conn.execute(
-            "UPDATE payment_account SET bank_code=?,bank_name=?,account_name=?,"
-            "account_number=?,updated_by=?,updated_at=? WHERE id=1",
+            "INSERT INTO payment_account"
+            "(id,bank_code,bank_name,account_name,account_number,updated_by,updated_at) "
+            "VALUES(1,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+            "bank_code=excluded.bank_code,bank_name=excluded.bank_name,"
+            "account_name=excluded.account_name,account_number=excluded.account_number,"
+            "updated_by=excluded.updated_by,updated_at=excluded.updated_at",
             (code, name, holder, number, actor["id"], now()),
         )
         self.audit(conn, actor["id"], "payment_account", "primary", "update")

@@ -43,7 +43,7 @@ from backend import (
     seed_initial_courses,
     seed_individual_courses,
     seed_initial_teachers,
-    seed_payment_account_and_sheet_queue,
+    seed_sheet_queue,
     now,
     uid,
 )
@@ -399,16 +399,15 @@ class RemotePhysicsPlusApp(PhysicsPlusApp):
                     with self._sheet_schema_lock:
                         if not self._sheet_schema_ready:
                             if {"sheet_sync_state", "payment_account"}.issubset(present):
-                                seed_needed = connection.execute(
-                                    "SELECT (SELECT COUNT(*) FROM sheet_sync_state),"
-                                    "(SELECT COUNT(*) FROM payment_account WHERE id=1)"
-                                ).fetchone()
+                                queued_datasets = connection.execute(
+                                    "SELECT COUNT(*) FROM sheet_sync_state"
+                                ).fetchone()[0]
                             else:
                                 connection.executescript(SHEET_SYNC_SCHEMA)
-                                seed_needed = (0, 0)
+                                queued_datasets = 0
                                 present.update({"sheet_sync_state", "payment_account"})
-                            if "users" in present and (seed_needed[0] < len(SHEET_DATASETS) or seed_needed[1] != 1):
-                                seed_payment_account_and_sheet_queue(connection)
+                            if "users" in present and queued_datasets < len(SHEET_DATASETS):
+                                seed_sheet_queue(connection)
                             self._sheet_schema_ready = True
                 # This narrow migration changes only visible student codes.
                 # The marker check is one read on current deployments; older
@@ -452,7 +451,7 @@ class RemotePhysicsPlusApp(PhysicsPlusApp):
             seed_initial_courses(conn)
             seed_individual_courses(conn)
             migrate_receipts(conn)
-            seed_payment_account_and_sheet_queue(conn)
+            seed_sheet_queue(conn)
             conn.execute("BEGIN IMMEDIATE")
             self._initialize_owner_rate_grid(conn)
             # Earlier migrations can change exported rows without going through
@@ -548,7 +547,7 @@ class RemotePhysicsPlusApp(PhysicsPlusApp):
                                       invalid_student_codes == 0 and bool(throttle_table) and
                                       {"id", "first_attempt_at", "lease_token"}.issubset(outbox_columns) and
                                       {"dataset", "revision", "synced_revision", "lease_token"}.issubset(sheet_columns) and
-                                      sheet_dataset_count >= len(SHEET_DATASETS) and payment_account_count == 1 and
+                                      sheet_dataset_count >= len(SHEET_DATASETS) and
                                       {"public_code"}.issubset(user_columns) and
                                       {"course_code", "subject_code"}.issubset(course_columns) and
                                       {"room_name", "teacher_id"}.issubset(class_columns) and
